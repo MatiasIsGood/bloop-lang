@@ -1,12 +1,5 @@
 R"(
 
-const names = std.object.keys(std.array);
+return false && "assadasd".shit;
 
-const newNames = [];
-for(const name : names){
-	if(std.string.starts_with(name, 't'))
-		std.array.push(newNames, name);
-}
-
-return newNames;
 )"

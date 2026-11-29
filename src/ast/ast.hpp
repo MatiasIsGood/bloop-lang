@@ -19,6 +19,17 @@ namespace bloop::ast {
 	using TBCBuilder = bloop::bytecode::CByteCodeBuilder;
 	using TOpCode = bloop::bytecode::EOpCode;
 
+	// the kinds of nodes that other code needs to tell apart: the As* accessors below return them (no RTTI)
+	struct BinaryExpression;
+	struct Unary;
+	struct FunctionCall;
+	struct Subscript;
+	struct PropertyAccess;
+	struct FunctionDeclarationStatement;
+	struct ImportStatement;
+	struct ExpressionStatement;
+	struct VariableDeclaration;
+
 	struct AbstractSyntaxTree	{
 		AbstractSyntaxTree(bloop::CodePosition cp) : m_oApproximatePosition(cp){}
 		virtual ~AbstractSyntaxTree() = default;
@@ -36,17 +47,14 @@ namespace bloop::ast {
 		inline void Emit(TBCBuilder& builder, TOpCode insn, bloop::BloopIndex arg, bloop::BloopIndex arg2, bloop::BloopIndex arg3) const {
 			builder.Emit(insn, arg, arg2, arg3, { m_oApproximatePosition });
 		}
-		inline void Omit(TBCBuilder& builder) {
-			builder.Omit();
-		}
-		[[nodiscard]] inline bloop::BloopIndex EmitJump(TBCBuilder& builder, TOpCode opcode) {
+		[[nodiscard]] inline bloop::BloopOffset EmitJump(TBCBuilder& builder, TOpCode opcode) {
 			return builder.EmitJump(opcode, {m_oApproximatePosition});
 		}
-		inline void EmitJump(TBCBuilder& builder, TOpCode opcode, bloop::BloopIndex offset) {
-			builder.EmitJump(opcode, offset, { m_oApproximatePosition });
+		inline void EmitJump(TBCBuilder& builder, TOpCode opcode, bloop::BloopOffset target) {
+			builder.EmitJump(opcode, target, { m_oApproximatePosition });
 
 		}
-		inline void PatchJump(TBCBuilder& builder, bloop::BloopIndex src, bloop::BloopIndex dst) {
+		inline void PatchJump(TBCBuilder& builder, bloop::BloopOffset src, bloop::BloopOffset dst) {
 			builder.PatchJump(src, dst);
 		}
 
@@ -62,6 +70,12 @@ namespace bloop::ast {
 
 		// the name this statement declares in its scope (let, const, fn), if any
 		[[nodiscard]] virtual const bloop::BloopString* GetDeclaredName() const noexcept { return nullptr; }
+
+		// this statement as that kind, or null
+		[[nodiscard]] virtual FunctionDeclarationStatement* AsFunction() noexcept { return nullptr; }
+		[[nodiscard]] virtual ImportStatement* AsImport() noexcept { return nullptr; }
+		[[nodiscard]] virtual ExpressionStatement* AsExpressionStatement() noexcept { return nullptr; } // (return and throw too)
+		[[nodiscard]] virtual VariableDeclaration* AsVariableDeclaration() noexcept { return nullptr; }
 
 		// "export" in front of a global declaration
 		bloop::BloopBool m_bExported{};
@@ -108,11 +122,25 @@ namespace bloop::ast {
 
 		[[nodiscard]] virtual IdentifierExpression* GetIdentifier() noexcept { return nullptr; }
 
+		// this expression as that kind, or null
+		[[nodiscard]] virtual BinaryExpression* AsBinary() noexcept { return nullptr; } // (all of the ones below are)
+		[[nodiscard]] virtual Unary* AsUnary() noexcept { return nullptr; }            // a prefix or a postfix
+		[[nodiscard]] virtual FunctionCall* AsFunctionCall() noexcept { return nullptr; }
+		[[nodiscard]] virtual Subscript* AsSubscript() noexcept { return nullptr; }
+		[[nodiscard]] virtual PropertyAccess* AsPropertyAccess() noexcept { return nullptr; }
+		// only a plain name (unlike GetIdentifier, which also finds the one inside -x or x++)
+		[[nodiscard]] virtual IdentifierExpression* AsIdentifier() noexcept { return nullptr; }
+
 	};
+
+	// (null stays null, like a dynamic_cast)
+	[[nodiscard]] inline BinaryExpression* AsBinary(Expression* expression) noexcept { return expression ? expression->AsBinary() : nullptr; }
 
 	struct ExpressionStatement : Statement {
 		ExpressionStatement(std::unique_ptr<Expression>&& expr, CodePosition cp) 
 			: Statement(cp), m_pExpression(std::forward<decltype(expr)>(expr)){}
+
+		[[nodiscard]] ExpressionStatement* AsExpressionStatement() noexcept override { return this; }
 
 		void Resolve(TResolver& resolver) override {
 			return m_pExpression->Resolve(resolver);
@@ -156,6 +184,7 @@ namespace bloop::ast {
 	struct IdentifierExpression : Expression {
 		IdentifierExpression(const bloop::CodePosition& cp) : Expression(cp) {}
 		[[nodiscard]] IdentifierExpression* GetIdentifier() noexcept override { return this; }
+		[[nodiscard]] IdentifierExpression* AsIdentifier() noexcept override { return this; }
 		using ResolvedIdentifier = bloop::resolver::internal::ResolvedIdentifier;
 		void Resolve(TResolver& resolver) override {
 			m_oResolver = resolver.ResolveIdentifier(m_sName);
@@ -215,19 +244,62 @@ namespace bloop::ast {
 		BinaryExpression(const bloop::CodePosition& cp) : Expression(cp) {}
 		BinaryExpression(bloop::EPunctuation punc, const bloop::CodePosition& cp) : Expression(cp), m_ePunctuation(punc){}
 
+		[[nodiscard]] BinaryExpression* AsBinary() noexcept override { return this; }
+
 		virtual void Resolve(TResolver& resolver) override {
 			left->Resolve(resolver);
 			right->Resolve(resolver);
 		}
 
 		virtual void EmitByteCode(TBCBuilder& builder, bool want_value) override {
+			if (m_ePunctuation == bloop::EPunctuation::p_logical_and || m_ePunctuation == bloop::EPunctuation::p_logical_or) {
+				EmitShortCircuit(builder, want_value);
+				return;
+			}
+
 			left->EmitByteCode(builder, true);
 			right->EmitByteCode(builder, true);
 
 			if (!bloop::bytecode::conversionTable.contains(m_ePunctuation))
 				throw bloop::exception::ByteCodeError(BLOOPTEXT("unsupported operation"), m_oApproximatePosition);
 
-			Emit(builder, bloop::bytecode::conversionTable[m_ePunctuation]);
+			Emit(builder, bloop::bytecode::conversionTable.at(m_ePunctuation));
+
+			if (!want_value)
+				Emit(builder, TOpCode::POP);
+		}
+
+		// a && b, a || b: b only runs when a doesn't decide the result (the guard in `x !== undefined && x.y`).
+		// The result is a boolean (whether the operand that decided it is truthy)
+		//   a && b:  a, JZ false;  b, !!;  JMP end;  false: false
+		//   a || b:  a, JZ right;  true;   JMP end;  right: b, !!
+		void EmitShortCircuit(TBCBuilder& builder, bool want_value) {
+			const bool isAnd = m_ePunctuation == bloop::EPunctuation::p_logical_and;
+			const auto boolean = [&](bool value) {
+				Emit(builder, TOpCode::LOAD_CONST, builder.AddConstant({ bloop::BloopString(1, value ? '\x01' : '\x00'), bloop::EValueType::t_boolean }));
+			};
+			const auto rightAsBoolean = [&]() {
+				right->EmitByteCode(builder, true);
+				Emit(builder, TOpCode::NOT);
+				Emit(builder, TOpCode::NOT);
+			};
+
+			left->EmitByteCode(builder, true);
+			const auto whenFalsy = EmitJump(builder, TOpCode::JZ);
+
+			if (isAnd)
+				rightAsBoolean();
+			else
+				boolean(true);
+			const auto toEnd = EmitJump(builder, TOpCode::JMP);
+
+			PatchJump(builder, whenFalsy, builder.m_uOffset);
+			if (isAnd)
+				boolean(false);
+			else
+				rightAsBoolean();
+
+			PatchJump(builder, toEnd, builder.m_uOffset);
 
 			if (!want_value)
 				Emit(builder, TOpCode::POP);
@@ -270,8 +342,7 @@ namespace bloop::ast {
 
 			PatchJump(builder, toEnd, builder.m_uOffset);
 
-			// one POP after both branches (instead of one in each): loop and if conditions are emitted
-			// as statements and then their last instruction (the POP) is removed
+			// one POP after both branches instead of one in each
 			if (!want_value)
 				Emit(builder, TOpCode::POP);
 		}
@@ -310,6 +381,30 @@ namespace bloop::ast {
 		}
 
 		std::vector<std::unique_ptr<Expression>> m_pInitializers;
+	};
+
+	// `text ${expression} text`: every part converted to a string (like std.string.from), joined into one string
+	struct TemplateExpression : Expression {
+
+		TemplateExpression(std::vector<std::unique_ptr<Expression>>&& parts, const bloop::CodePosition& cp)
+			: Expression(cp), m_oParts(std::move(parts)) {}
+
+		void Resolve(TResolver& resolver) override {
+			for (auto& part : m_oParts)
+				part->Resolve(resolver);
+		}
+
+		void EmitByteCode(TBCBuilder& builder, bool want_value) override {
+			for (auto& part : m_oParts)
+				part->EmitByteCode(builder, true);
+
+			Emit(builder, TOpCode::CONCAT, static_cast<bloop::BloopIndex>(m_oParts.size()));
+
+			if (!want_value)
+				Emit(builder, TOpCode::POP);
+		}
+
+		std::vector<std::unique_ptr<Expression>> m_oParts;
 	};
 
 	struct ObjectExpression : Expression {
@@ -352,6 +447,7 @@ namespace bloop::ast {
 			: Statement(cp), m_sName(name), m_pExpression(std::forward<decltype(init)>(init)) {}
 
 		[[nodiscard]] const bloop::BloopString* GetDeclaredName() const noexcept override { return &m_sName; }
+		[[nodiscard]] VariableDeclaration* AsVariableDeclaration() noexcept override { return this; }
 
 		void Resolve(TResolver& resolver) override {
 			if (resolver.ResolveSymbol(m_sName)) {

@@ -51,17 +51,29 @@ UpValue* GC::CaptureUpValue(Value* slot) {
     assert(up->location == slot && "Allocated upvalue has wrong location");
     assert(!up->IsClosed() && "New upvalue already marked closed");
 
-#if (DEBUG || _DEBUG)
+#if defined(DEBUG) || defined(_DEBUG)
     CheckUpValueList();
 #endif
 
+    return up;
+}
+UpValue* GC::NewClosedUpValue(const Value* source) {
+    assert(source);
+    auto* h = AllocOld(sizeof(UpValue), GCKind::upvalue);
+
+    // read after the allocation: it may have moved the value
+    auto* up = new (h->template GetValue<void>()) UpValue{ .location = nullptr, .closed = *source, .next = nullptr };
+    up->location = &up->closed;
+
+    // the upvalue is old, the value may be young
+    WriteBarrier(up, up->closed);
     return up;
 }
 void GC::CloseUpValues(Value* lastSlot)
 {
     assert(lastSlot != nullptr && "CloseUpValues called with null lastSlot");
 
-#if (DEBUG || _DEBUG)
+#if defined(DEBUG) || defined(_DEBUG)
     CheckUpValueList();
 #endif
 
@@ -107,11 +119,11 @@ void GC::CloseUpValues(Value* lastSlot)
         assert(rest->location < lastSlot && "Remaining open upvalue still points >= lastSlot after CloseUpValues");
     }
 
-#if (DEBUG || _DEBUG)
+#if defined(DEBUG) || defined(_DEBUG)
     CheckUpValueList();
 #endif
 }
-#if (DEBUG || _DEBUG)
+#if defined(DEBUG) || defined(_DEBUG)
 void GC::CheckUpValueList() {
     UpValue* uv = m_pOpenUpValues;
     Value* prevLoc = reinterpret_cast<Value*>(std::numeric_limits<bloop::BloopUInt>::max());
@@ -136,7 +148,7 @@ void GC::CheckUpValueList() {
         char* stack_top = reinterpret_cast<char*>(m_pVM->m_oStack.data() + m_pVM->m_oStack.size());
         for (UpValue* u = m_pOpenUpValues; u; u = u->next) {
             if (reinterpret_cast<char*>(u->location) >= stack_top) {
-                std::fprintf(stderr, "!!! DANGLING open upvalue %p >= stack top %p\n", u->location, stack_top);
+                std::fprintf(stderr, "!!! DANGLING open upvalue %p >= stack top %p\n", static_cast<void*>(u->location), static_cast<void*>(stack_top));
                 std::fflush(stderr);
                 std::abort();
             }

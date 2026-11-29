@@ -3,11 +3,15 @@
 #include "std/vm/to_vm.hpp"
 #include "utils/fmt.hpp"
 #include "vm.hpp"
+#include "vm/tasks.hpp"
+#include "vm/heap/coroutine.hpp"
 #include "vm/exception.hpp"
 #include "vm/frame.hpp"
 #include "vm/heap/dvalue.hpp"
 
 #include <cassert>
+#include <chrono>
+#include <random>
 #include <ranges>
 #include <utility>
 
@@ -35,7 +39,11 @@ std::vector<Value> VM::BuildConstants(const std::vector<bloop::ConstantData>& co
 	return vals;
 }
 VM::VM(bloop::metadata::Metadata& metadata, bloop::standard::Environment environment)
-	: m_oEnvironment(std::move(environment)), m_oHeap(&m_oGC), m_oGC(this), m_refMetaData(metadata) {
+	: m_oEnvironment(std::move(environment)), m_oHeap(&m_oGC), m_oGC(this), m_pTasks(std::make_unique<TaskList>()), m_refMetaData(metadata) {
+
+	m_oRandom.Seed(m_oEnvironment.m_oRandomSeed ? *m_oEnvironment.m_oRandomSeed
+		: (static_cast<std::uint64_t>(std::random_device{}()) << 32u) ^ std::random_device{}()
+		  ^ static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
 	
 	assert(metadata.m_oVMData.m_pGlobalChunk);
 	m_oGlobalChunk.m_oConstants = BuildConstants(metadata.m_oVMData.m_pGlobalChunk->m_oConstants);
@@ -89,6 +97,11 @@ Value VM::Run() {
 	//	//throw exception::VMError(BLOOPTEXT("couldn't find the entry function: " + entryFuncName));
 	//}
 
+	m_uInstructionsUsed = 0u;
+	m_oUnwound.clear();
+
+	m_uStackBase = NativeStackAddress();
+
 	try {
 		if (m_refMetaData.m_bDebugOutput)
 			Benchmark("glob+main", [&]() { RunGlobal(); });
@@ -102,91 +115,189 @@ Value VM::Run() {
 		m_oExitCode = exit.m_iCode;
 		return Value{};
 	} catch (exception::VMError& ex) {
-		m_bFailed = true;
-		const auto positions = StackTrace();
-		bloop::BloopString msg = BLOOPTEXT("\nruntime error\n\n");
-
-		msg += bloop::fmt::format(BLOOPTEXT("\n{}\n\n"), ex.what());
-
-		for (const auto& src : positions)
-			msg += FormatStackTraceMessage(src) + '\n';
-
-		std::cout << msg << '\n';
+		ReportError(ex);
 		Push({});
 	}
 
 	return m_oStack.size() ? m_oStack.front() : Value{};
 }
+void VM::ReportError(const std::exception& error) {
+	m_bFailed = true;
 
-VM::ExecutionReturnCode VM::RunFrame() {
-	ExecutionReturnCode returnCode{};
+	// the calls that an uncaught exception already left (innermost first), then the ones still on the stack
+	auto positions = std::exchange(m_oUnwound, {});
+	const auto remaining = StackTrace();
+	positions.insert(positions.end(), remaining.begin(), remaining.end());
 
-	auto& chunk = m_refMetaData.m_oVMData.m_oChunks[m_pCurrentFrame->m_pChunk->m_uMetadata];
-	m_pCurrentFrame->m_pIpBase = chunk.m_oByteCode.data();
-	m_pCurrentFrame->m_pIp = m_pCurrentFrame->m_pIpBase;
-	const auto end = m_pCurrentFrame->m_pIp + chunk.m_oByteCode.size();
+	m_sErrorMessage = error.what();
+	m_oErrorTrace = positions;
+	m_oStack.clear();
 
-	while (m_pCurrentFrame->m_pIp != end) {
-		returnCode = InterpretOpCode(static_cast<bloop::bytecode::EOpCode>(*m_pCurrentFrame->m_pIp++));
+	bloop::BloopString msg = BLOOPTEXT("\nruntime error\n\n");
+	msg += bloop::fmt::format(BLOOPTEXT("\n{}\n\n"), error.what());
 
-		if (returnCode != ExecutionReturnCode::rc_continue) {
-			break;
+	// deep recursion: the first and the last calls are enough
+	constexpr bloop::BloopSize shown = 16u;
+	for (bloop::BloopSize i = 0; i < positions.size(); i++) {
+		if (positions.size() > shown * 2u && i == shown) {
+			msg += bloop::fmt::format(BLOOPTEXT("... ({} more calls)\n\n"), positions.size() - shown * 2u);
+			i = positions.size() - shown;
 		}
+		msg += FormatStackTraceMessage(positions[i]) + '\n';
 	}
 
-	return returnCode;
+	m_sError = msg;
+
+	if (m_bPrintErrors)
+		std::cout << msg << '\n';
+}
+void VM::SetLimits(const Limits& limits) {
+	m_oLimits = limits;
+	m_oGC.SetHeapLimit(limits.m_uHeapBytes);
+}
+std::optional<Value> VM::CallFromHost(const Value& callee, std::span<const Value> args) {
+	assert(!IsRunning());
+
+	m_uInstructionsUsed = 0u;
+	m_oUnwound.clear();
+	m_bFailed = false;
+	m_sError.clear();
+	m_eNativeSignal = NativeSignal::none;
+	m_oTransfer = Value{};
+
+	m_uStackBase = NativeStackAddress();
+
+	try {
+		auto result = Call(callee, args);
+		m_oStack.clear();
+		return result;
+	} catch (exception::ExitRequest& exit) {
+		[[maybe_unused]] const auto positions = StackTrace();
+		m_oStack.clear();
+		m_oExitCode = exit.m_iCode;
+	} catch (exception::VMError& ex) {
+		ReportError(ex);
+	}
+	return std::nullopt;
+}
+
+std::optional<Value> VM::ResumeFromHost(Object* coroutine, std::span<const Value> args) {
+	assert(!IsRunning());
+
+	m_uInstructionsUsed = 0u;
+	m_oUnwound.clear();
+	m_bFailed = false;
+	m_sError.clear();
+	m_eNativeSignal = NativeSignal::none;
+	m_oTransfer = Value{};
+
+	m_uStackBase = NativeStackAddress();
+
+	try {
+		auto result = ResumeCoroutine(coroutine, args);
+
+		// an exception that the coroutine didn't catch: nothing in the host catches it either
+		if (std::exchange(m_eNativeSignal, NativeSignal::none) == NativeSignal::raise) {
+			const auto value = std::exchange(m_oTransfer, Value{});
+			ThrowError(bloop::fmt::format(BLOOPTEXT("uncaught exception: {}"), value.ValueToString()));
+		}
+
+		m_oStack.clear();
+		return result;
+	} catch (exception::ExitRequest& exit) {
+		[[maybe_unused]] const auto positions = StackTrace();
+		m_oStack.clear();
+		m_oExitCode = exit.m_iCode;
+	} catch (exception::VMError& ex) {
+		ReportError(ex);
+	}
+	m_oTransfer = Value{};
+	return std::nullopt;
+}
+
+double VM::Now() const {
+	if (m_oEnvironment.m_fnClock)
+		return m_oEnvironment.m_fnClock();
+
+	const auto elapsed = std::chrono::steady_clock::now() - m_oCreationTime;
+	return std::chrono::duration<double>(elapsed).count();
+}
+
+const bloop::BloopString* VM::GetHandleType(bloop::BloopStringView name) {
+	for (const auto& type : m_oHandleTypes) {
+		if (*type == name)
+			return type.get();
+	}
+	return m_oHandleTypes.emplace_back(std::make_unique<bloop::BloopString>(name)).get();
+}
+bool VM::Execute(bloop::BloopSize stopDepth) {
+	assert(m_oFrames.size() > stopDepth);
+
+	for (;;) {
+		auto* frame = m_pCurrentFrame;
+
+		// falling off the end of a chunk returns undefined
+		if (frame->m_pIp == frame->m_pIpEnd) {
+			Push(Value{});
+			if (ReturnFromFrame(stopDepth))
+				return false;
+			continue;
+		}
+
+		// a script that the host doesn't trust can't run forever
+		if (m_oLimits.m_uInstructions && ++m_uInstructionsUsed > m_oLimits.m_uInstructions)
+			ThrowError(bloop::fmt::format(BLOOPTEXT("the script ran too long (more than {} instructions)"), m_oLimits.m_uInstructions));
+
+		const auto op = static_cast<bloop::bytecode::EOpCode>(*frame->m_pIp++);
+
+		// CALL pushes a frame (or runs a native) and the loop carries on in the callee
+		const auto returnCode = op == bloop::bytecode::EOpCode::CALL ? CallOp() : InterpretOpCode(op);
+
+		if (returnCode == ExecutionReturnCode::rc_continue)
+			continue;
+
+		// (only the loop of the coroutine itself gets here: yield checks that)
+		if (returnCode == ExecutionReturnCode::rc_yield)
+			return true;
+
+		if (returnCode == ExecutionReturnCode::rc_return)
+			Push(Value{});
+
+		if (ReturnFromFrame(stopDepth))
+			return false;
+	}
+}
+bool VM::ReturnFromFrame(bloop::BloopSize stopDepth) {
+	// the return value is on top of the stack, where it stays a root until the frame is gone
+	const auto base = m_oFrames.back().m_uBase;
+	m_oGC.CloseUpValues(m_oStack.data() + base); // (doesn't allocate)
+
+	const Value ret = m_oStack.back();
+	PopFrame(); // the stack goes back to where the caller put the arguments
+	Push(ret);
+
+	return m_oFrames.size() == stopDepth;
 }
 void VM::RunGlobal() {
-	m_pCurrentFrame = &m_oFrames.emplace_back(&m_oGlobalChunk, 0u);
+	StartFrame(m_oFrames.emplace_back(&m_oGlobalChunk, 0u));
 
-	for (bloop::BloopSize i{}; const auto& native : bloop::standard::g_Natives) {
+	assert(!m_refMetaData.m_oNatives.empty()); // filled by the resolver
+	for (bloop::BloopSize i{}; const auto& native : m_refMetaData.m_oNatives) {
 		m_oGlobals[i++] = bloop::standard::FromDefinitionToObject(m_oHeap, native, m_oEnvironment);
 	}
 
-	const auto returnCode = RunFrame();
-
-	Value ret;
-	if (returnCode == ExecutionReturnCode::rc_return_value)
-		ret = Pop();
-
-	m_oFrames.clear();
-	m_pCurrentFrame = nullptr;
-
-	// returning from inside a loop can leave temporaries behind (a ranged for keeps its iterator on the stack)
-	m_oStack.clear();
-	Push(ret);
+	// returning from inside a loop can leave temporaries behind (a ranged for keeps its iterator on the stack),
+	// but returning pops everything above the frame's base, which is 0: the stack ends up with just the value
+	[[maybe_unused]] const auto yielded = Execute(0u);
+	assert(!yielded);
+	assert(m_oStack.size() == 1u && m_oFrames.empty() && !m_pCurrentFrame);
 }
-void VM::RunFunction(Function* fn) {
-	PushFrame(fn);
-	const auto returnCode = RunFrame();
-
-	if (returnCode == ExecutionReturnCode::rc_throw)
-		return;
-
-	Value ret;
-	if (returnCode == ExecutionReturnCode::rc_return_value)
-		ret = Pop();
-
-	m_oGC.CloseUpValues(m_oStack.data() + m_oFrames.back().m_uBase);
-	PopFrame();
-	Push(ret);
+void VM::CheckArgumentCount(bloop::BloopSize argc, bloop::BloopSize paramCount) {
+	// strict: a script function has to get exactly as many arguments as it has parameters
+	if (argc != paramCount)
+		ThrowError(bloop::fmt::format(BLOOPTEXT("passed {} arguments, but expected {}"), argc, paramCount));
 }
-void VM::RunClosure(Object* closure)
-{
-	PushFrame(closure);
-	const auto returnCode = RunFrame();
 
-	if (returnCode == ExecutionReturnCode::rc_throw)
-		return;
-
-	Value ret;
-	if (returnCode == ExecutionReturnCode::rc_return_value)
-		ret = Pop();
-
-	m_oGC.CloseUpValues(m_oStack.data() + m_oFrames.back().m_uBase);
-	PopFrame();
-	Push(ret);
-}
 void VM::Exit(bloop::BloopInt code) {
 	throw exception::ExitRequest{ code };
 }
@@ -196,16 +307,27 @@ Value VM::Call(const Value& callee, std::span<const Value> args) {
 	if (!callee.IsCallable())
 		throw exception::VMError(bloop::fmt::format(BLOOPTEXT("a value of type \"{}\" is not callable"), callee.TypeToString()));
 
+	// this is the one place where calls recurse in C++ (a native calling a script function calling a native...)
+	CheckNativeStack();
+
 	if (m_oStack.size() + args.size() + 1u >= BLOOP_MAX_STACK)
 		throw exception::VMError(bloop::fmt::format(BLOOPTEXT("exceeded {} stack values"), BLOOP_MAX_STACK));
 
 	// throws inside the callee must not unwind into the frame of the native that called it
+	// (and a coroutine can't yield from in here: the native's C++ frames are in between)
 	struct BoundaryGuard {
 		VM& vm;
 		bloop::BloopSize previous;
-		~BoundaryGuard() { vm.m_uThrowBoundary = previous; }
-	} guard{ *this, m_uThrowBoundary };
+		bloop::BloopBool previousCoroutine;
+		~BoundaryGuard() {
+			vm.m_uThrowBoundary = previous;
+			vm.m_bCoroutineBoundary = previousCoroutine;
+			vm.m_uCallNesting--;
+		}
+	} guard{ *this, m_uThrowBoundary, m_bCoroutineBoundary };
 	m_uThrowBoundary = m_oFrames.size();
+	m_bCoroutineBoundary = false;
+	m_uCallNesting++;
 
 	const auto argc = args.size();
 	const auto base = m_oStack.size();
@@ -215,25 +337,32 @@ Value VM::Call(const Value& callee, std::span<const Value> args) {
 		Push(arg);
 
 	auto* obj = callee.obj;
+	const auto depth = m_oFrames.size();
+	bool yielded{}; // (never: a yield in here is an error, see VM::YieldCoroutine)
 
 	switch (obj->type) {
 	case Object::Type::ot_function:
-		if (obj->function->m_uParamCount != argc)
-			throw exception::VMError(bloop::fmt::format(BLOOPTEXT("passed {} arguments, but expected {}"), argc, obj->function->m_uParamCount));
-		RunFunction(obj->function);
+		CheckArgumentCount(argc, obj->function->m_uParamCount);
+		PushFrame(obj->function);
+		yielded = Execute(depth); // returns when the callee does
 		break;
 	case Object::Type::ot_closure:
-		if (obj->closure.function->m_uParamCount != argc)
-			throw exception::VMError(bloop::fmt::format(BLOOPTEXT("passed {} arguments, but expected {}"), argc, obj->closure.function->m_uParamCount));
-		RunClosure(obj); // the frame keeps the closure alive
+		CheckArgumentCount(argc, obj->closure.function->m_uParamCount);
+		PushFrame(obj); // the frame keeps the closure alive
+		yielded = Execute(depth);
 		break;
 	case Object::Type::ot_nativefunction: {
 		const auto* native = obj->nativeFunction;
 		if (native->m_uParamCount != bloop::VARIADIC_PARAMETER_COUNT && native->m_uParamCount != argc)
 			throw exception::VMError(bloop::fmt::format(BLOOPTEXT("passed {} arguments, but expected {}"), argc, native->m_uParamCount));
 
+		m_pCalledNative = native;
 		const auto result = native->m_pFunction(*this, std::span<const Value>(m_oStack.data() + base, argc));
 		m_oStack.resize(base);
+
+		// it asked to throw: nothing above it to catch it in here, so this ends up as an uncaught exception
+		if (HandleNativeSignal())
+			return Value{};
 		return result;
 	}
 	default:
@@ -241,7 +370,10 @@ Value VM::Call(const Value& callee, std::span<const Value> args) {
 		break;
 	}
 
-	// RunFunction / RunClosure leave the return value on the stack
+	assert(!yielded);
+	(void)yielded;
+
+	// the callee's return leaves its value where the arguments were
 	assert(m_oStack.size() == base + 1u);
 	return Pop();
 }

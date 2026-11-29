@@ -25,6 +25,11 @@ namespace bloop {
 		#include "token_keywords.def"
 		#undef BLOOP_X
 
+		// `text ${a} text ${b} text`: the text before the first substitution, between two, and after the last.
+		// The lexer puts each substitution's tokens between ( and ) tokens. (Without substitutions it's a tt_string)
+		tt_template_head,
+		tt_template_middle,
+		tt_template_tail,
 	};
 	namespace token {
 		[[nodiscard]] constexpr auto IsConstant(ETokenType t) {
@@ -47,6 +52,10 @@ namespace bloop {
 			#define BLOOP_X(name) { ETokenType::tt_##name, BLOOPTEXT(#name) },
 			#include "token_keywords.def"
 			#undef BLOOP_X
+
+			{ ETokenType::tt_template_head,   BLOOPTEXT("template string") },
+			{ ETokenType::tt_template_middle, BLOOPTEXT("template string") },
+			{ ETokenType::tt_template_tail,   BLOOPTEXT("template string") },
 		};
 
 		inline bloop::BloopString TokenName(ETokenType t) {
@@ -75,6 +84,7 @@ namespace bloop {
 		[[nodiscard]] constexpr auto& Source() const noexcept { return m_sSource; }
 		[[nodiscard]] constexpr auto& GetCodePosition() const noexcept { return m_oSourcePosition; }
 		[[nodiscard]] virtual constexpr CPunctuationToken* GetPunctuation() noexcept { return nullptr; }
+		[[nodiscard]] virtual constexpr const CPunctuationToken* GetPunctuation() const noexcept { return nullptr; }
 	private:
 		ETokenType m_eTokenType{ ETokenType::tt_error };
 		CodePosition m_oSourcePosition{ 1, 1 };
@@ -94,6 +104,7 @@ namespace bloop {
 		[[nodiscard]] bool IsOperator(EPunctuation p) const noexcept override { return m_ePunctuation == p; }
 
 		[[nodiscard]] constexpr CPunctuationToken* GetPunctuation() noexcept override { return this; }
+		[[nodiscard]] constexpr const CPunctuationToken* GetPunctuation() const noexcept override { return this; }
 
 		EPunctuation m_ePunctuation{};
 		EOperatorPriority m_ePriority{};

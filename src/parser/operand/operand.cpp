@@ -38,6 +38,8 @@ bloop::EStatus CParserOperand::Parse([[maybe_unused]]std::optional<PairMatcher>&
 		m_pOperand = ParseObject();
 	} else if (token->Type() == ETokenType::tt_name) {
 		m_pOperand = ParseIdentifier();
+	} else if (token->Type() == ETokenType::tt_template_head) {
+		m_pOperand = ParseTemplate();
 	} else {
 		throw exception::ParserError(BLOOPTEXT("unsupported: ") + token->Source(), token->GetCodePosition());
 	}
@@ -62,7 +64,7 @@ static bloop::ast::BinaryExpression* SeekASTLeftBranch(bloop::ast::BinaryExpress
 	auto end = src;
 
 	while (end->left) {
-		end = dynamic_cast<bloop::ast::BinaryExpression*>(end->left.get());
+		end = bloop::ast::AsBinary(end->left.get());
 	}
 	assert(end);
 	return end;
@@ -86,7 +88,7 @@ std::unique_ptr<ASTExpression> CParserOperand::ToExpression() {
 	if (!entry) //no prefixes nor postfixes
 		return GetOperand()->ToExpression();
 
-	SeekASTLeftBranch(dynamic_cast<bloop::ast::BinaryExpression*>(entry.get()))->left = GetOperand()->ToExpression();
+	SeekASTLeftBranch(bloop::ast::AsBinary(entry.get()))->left = GetOperand()->ToExpression();
 	return entry;
 }
 std::unique_ptr<BinaryExpression> CParserOperand::UnaryToAST(std::vector<std::unique_ptr<IPostfix>>& src) const noexcept {

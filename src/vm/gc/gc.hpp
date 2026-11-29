@@ -5,6 +5,7 @@
 #include "vm/gc/major.hpp"
 
 #include <vector>
+#include <memory>
 #include <cassert>
 #include <utility>
 #include <new>
@@ -32,6 +33,7 @@ namespace bloop::vm
 	class VM;
 	struct Value;
 	struct UpValue;
+	struct CoroutineState;
 
 	// object:  an Object
 	// upvalue: an UpValue (always in the old generation)
@@ -94,6 +96,16 @@ namespace bloop::vm
 	//
 	// Any allocation can move every young object. C++ code holding an Object* across an
 	// allocation has to keep it reachable (and re-read it) through PushTempRoot / TempRoot.
+	// the values that the host keeps between calls (see Persistent in handles.hpp). Shared with the handles,
+	// so a handle that outlives its VM notices it (m_bAlive) instead of touching freed memory
+	class Persistent;
+
+	struct PersistentTable {
+		std::vector<Value> m_oValues;
+		std::vector<bloop::BloopSize> m_oFree;
+		bloop::BloopBool m_bAlive{ true };
+	};
+
 	class GC {
 		BLOOP_NONCOPYABLE(GC);
 		friend class VM;
@@ -125,6 +137,13 @@ namespace bloop::vm
 		void MinorGC();
 		void MajorGC();
 
+		// a root that lives until the handle is destroyed (handles.hpp)
+		[[nodiscard]] Persistent MakePersistent(const Value& value); // defined in handles.hpp
+		[[nodiscard]] const std::shared_ptr<PersistentTable>& Persistents() const noexcept { return m_pPersistent; }
+
+		// 0: no limit. Allocating past the limit (after a full collection) is a runtime error
+		void SetHeapLimit(bloop::BloopSize bytes) noexcept { m_uHeapLimit = bytes; }
+
 		// Low level rooting, prefer RootScope / Local (vm/gc/handles.hpp).
 		// Temp roots get updated when objects move, so always re-read pointers after an allocation.
 		// A null temp root is allowed (it reserves a slot)
@@ -152,6 +171,8 @@ namespace bloop::vm
 		[[nodiscard]] inline const MajorSpace& OldSpace() const noexcept { return m_oMajorSpace; }
 		[[nodiscard]] inline bloop::BloopSize NurseryUsed() const noexcept { return m_oMinorSpace.Used(); }
 		[[nodiscard]] inline bloop::BloopSize RememberedSetSize() const noexcept { return m_oRememberedSet.size(); }
+		// coroutine states that haven't been freed yet (their objects die in a major GC)
+		[[nodiscard]] inline bloop::BloopSize CoroutineCount() const noexcept { return m_oCoroutines.size(); }
 
 		// while one of these is alive, everything gets allocated into the old generation
 		// and nothing gets collected (used while the VM builds its constants)
@@ -168,6 +189,9 @@ namespace bloop::vm
 		[[nodiscard]] GCHeader* AllocOld(bloop::BloopSize payloadSize, GCKind kind);
 		[[nodiscard]] inline bool CanCollect() const noexcept { return !m_bCollecting && !m_uPretenure; }
 		void MaybeMajorGC();
+		// throws a runtime error if the old generation would hold more than the heap limit (after a major GC).
+		// only called where an allocation starts, which is a safe point for the GC (and so for unwinding)
+		void CheckHeapLimit(bloop::BloopSize extra);
 
 		void Remember(GCHeader* h);
 
@@ -186,6 +210,8 @@ namespace bloop::vm
 		void MarkRoots();
 		void MarkHeader(GCHeader* h);
 		void DrainMarkStack();
+		// after marking: frees the states of the coroutine objects that weren't marked (they're always old)
+		void FreeDeadCoroutines();
 
 		template<typename OnSlot>
 		void ForEachRoot(OnSlot&& onSlot); // defined in trace.hpp
@@ -198,13 +224,16 @@ namespace bloop::vm
 #endif
 
 		[[maybe_unused]] UpValue* CaptureUpValue(Value* slot);
+		// an upvalue that's closed from the start, holding the value of *source (a root) after the allocation
+		[[nodiscard]] UpValue* NewClosedUpValue(const Value* source);
 		void CloseUpValues(Value* lastSlot);
 		void WriteUpValue(UpValue* uv, const Value& value);
 
-#if (DEBUG || _DEBUG)
+#if defined(DEBUG) || defined(_DEBUG)
 		void CheckUpValueList();
 #endif
 		UpValue* m_pOpenUpValues{};
+		std::vector<CoroutineState*> m_oCoroutines; // owned (see Heap::AllocCoroutine)
 
 		VM* m_pVM{};
 		std::vector<Object*> m_oTempRoots;
@@ -215,6 +244,8 @@ namespace bloop::vm
 		MajorSpace m_oMajorSpace;
 
 		bloop::BloopSize m_uNextMajorAt{ MAJOR_MIN_THRESHOLD };
+		bloop::BloopSize m_uHeapLimit{};
+		std::shared_ptr<PersistentTable> m_pPersistent{ std::make_shared<PersistentTable>() };
 		bloop::BloopSize m_uPretenure{};
 		bloop::BloopBool m_bCollecting{};
 		bloop::BloopBool m_bTenureAll{};
