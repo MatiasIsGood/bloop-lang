@@ -57,6 +57,9 @@ namespace bloop::parser {
 
 		[[nodiscard]] UniqueExpression ToExpression();
 		[[nodiscard]] std::vector<UniqueExpression> ToList();
+
+		// a comma right before the closing bracket ends the list instead of being an error: [1, 2, 3,]
+		constexpr void AllowTrailingComma() noexcept { m_bAllowTrailingComma = true; }
 	protected:
 		[[nodiscard]] virtual constexpr bool IsStatement() const noexcept { return false; }
 		bloop::CodePosition m_oDeclPos;
@@ -70,6 +73,7 @@ namespace bloop::parser {
 		const CParserContext& m_oCtx;
 		std::vector<std::unique_ptr<CParserSubExpression>> m_oSubExpressions;
 		std::unique_ptr<CExpressionChain> m_pEvaluatedExpressions;
+		bool m_bAllowTrailingComma{};
 
 		//EXPRESSION GENERATION
 		[[nodiscard]] UniqueExpression CreateExpression(Operands& operands, Operators& operators);

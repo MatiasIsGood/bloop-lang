@@ -14,6 +14,7 @@ std::unique_ptr<IOperand> CParserOperand::ParseArray() {
 	}
 
 	CParserExpression expr(m_oCtx);
+	expr.AllowTrailingComma(); // [1, 2, 3,] (as objects allow { a: 1, })
 
 	if (expr.Parse(PairMatcher(EPunctuation::p_bracket_open)) != bloop::EStatus::success)
 		throw exception::ParserError(BLOOPTEXT("failed to parse the expression"), GetIteratorSafe()->GetCodePosition());

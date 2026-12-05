@@ -18,6 +18,20 @@ two 4
 An array is a list of values of any types, from index `0`. It's [[shared]]: assigning it or passing it doesn't copy
 it.
 
+A comma after the last element is allowed, as in an object literal: handy for lists written one element per line.
+
+```
+const colors = [
+	"red",
+	"green",
+	"blue",
+];
+std.console.log(std.length(colors));
+```
+```output
+3
+```
+
 # Elements
 
 - `a[i]` reads an element, `a[i] = value` sets one. An index outside `0` to the length minus one is a runtime error

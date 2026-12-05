@@ -74,13 +74,19 @@ bloop::EStatus CParserExpression::ParseInternal(std::optional<PairMatcher>& eoe,
 	auto sequenceFollows = ParseElement(eoe, actualExpression, evalType);
 
 	while (sequenceFollows) {
+		CParserExpression next(m_oCtx);
+		if (next.EndOfExpression(eoe)) {
+			if (!m_bAllowTrailingComma || !eoe)
+				throw exception::ParserError(BLOOPTEXT("expected an expression"), next.GetIteratorSafe()->GetCodePosition());
+
+			// a trailing comma: the list ends here (skip the closing bracket, as the last element would have)
+			next.Advance(1);
+			eoe = std::nullopt;
+			break;
+		}
+
 		actualExpression->m_pNext = std::make_unique<CExpressionChain>();
 		actualExpression = actualExpression->m_pNext.get();
-
-		CParserExpression next(m_oCtx);
-		if (next.EndOfExpression(eoe))
-			throw exception::ParserError(BLOOPTEXT("expected an expression"), next.GetIteratorSafe()->GetCodePosition());
-
 		sequenceFollows = next.ParseElement(eoe, actualExpression, EEvaluationType::evaluate_everything);
 	}
 
@@ -103,12 +109,14 @@ bool CParserExpression::ParseElement(std::optional<PairMatcher>& eoe, CExpressio
 
 	assert(!m_oSubExpressions.empty());
 
-	if (evalType == EEvaluationType::evaluate_everything && eoe && EndOfExpression(eoe)) {
+	const auto sequenceFollows = m_oSubExpressions.back()->m_bSequenceFollows;
+
+	// (not after a comma: a closing bracket right after one is a trailing comma, which ParseInternal decides about)
+	if (!sequenceFollows && evalType == EEvaluationType::evaluate_everything && eoe && EndOfExpression(eoe)) {
 		Advance(1);
 		eoe = std::nullopt;
 	}
 
-	const auto sequenceFollows = m_oSubExpressions.back()->m_bSequenceFollows;
 	actualExpression->m_pExpression = ToExpression_Internal();
 	return sequenceFollows;
 
