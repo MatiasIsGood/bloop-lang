@@ -5,6 +5,8 @@
 #include "parser/expression/expression.hpp"
 #include "ast/ast.hpp"
 
+#include <optional>
+
 using namespace bloop::parser;
 
 COperator::~COperator() = default;
@@ -65,14 +67,23 @@ UniqueExpression COperatorParser::ParseThen() {
 
 	// up to (and including) the matching ":". A nested "?" consumes its own ":" first
 	CParserExpression then(m_oCtx);
+
+	// the error is thrown again after the catch block, not from inside it: on x64 windows a catch block runs on
+	// top of the stack that's being unwound, so rethrowing from it in every level of nested "?"s piled up
+	// exception dispatches until the stack overflowed. After the block, the stack is unwound to this frame
+	std::optional<exception::ParserError> error;
 	try {
 		if (then.Parse(PairMatcher(EPunctuation::p_colon)) != bloop::EStatus::success)
 			throw exception::ParserError(BLOOPTEXT("expected an expression after \"?\""), m_pToken->GetCodePosition());
-	} catch (exception::ParserError&) {
+	} catch (exception::ParserError& ex) {
+		error = ex;
+	}
+
+	if (error) {
 		// the statement ended before the ":"
 		if (!IsEndOfBuffer() && GetIteratorSafe()->IsOperator(EPunctuation::p_semicolon))
 			throw exception::ParserError(BLOOPTEXT("expected a \":\" for this \"?\""), m_pToken->GetCodePosition());
-		throw;
+		throw *error;
 	}
 
 	if (IsEndOfBuffer())

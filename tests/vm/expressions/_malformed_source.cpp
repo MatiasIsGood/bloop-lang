@@ -57,8 +57,10 @@ TEST_CASE("deeply nested code is a compile error, not a native stack overflow") 
 		Repeat("fn f() { ", deep) + "return 1;" + Repeat(" }", deep),
 	};
 
-	for (const auto& src : sources)
+	for (const auto& src : sources) {
+		INFO(src.substr(0, 40));
 		REQUIRE_THROWS_WITH(bloop::test::TEST_CompileBuffer(src), ContainsSubstring("nested too deeply"));
+	}
 }
 
 TEST_CASE("nesting below the limit still works") {
