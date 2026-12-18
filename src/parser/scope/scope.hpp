@@ -37,6 +37,7 @@ namespace bloop::parser {
 		void ParseSecondPart(bool allowSingleStatement, bool isCurlyBracket);
 
 		const CParserContext& m_oCtx;
+		CNestingGuard m_oNesting;
 
 	};
 

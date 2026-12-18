@@ -202,6 +202,17 @@ ResolvedIdentifier Resolver::ResolveIdentifier(const bloop::BloopString& name) {
 	return ResolvedIdentifier{ ResolvedIdentifier::Kind::Error, {}, false };
 }
 
+// the innermost of the scopes [first, last) that has `name`. Searches them in place: copying the scopes on every
+// lookup (with all their symbols) made compiling a function quadratic in the number of its variables
+static Symbol* FindInScopes(std::vector<Scope>::iterator first, std::vector<Scope>::iterator last, const bloop::BloopString& name) {
+	while (last != first) {
+		--last;
+		if (const auto itr = last->symbols.find(name); itr != last->symbols.end())
+			return itr->second.get();
+	}
+	return nullptr;
+}
+
 Symbol* Resolver::ResolveLocal(const bloop::BloopString& name) {
 	//if (m_oScopes.back().symbols.contains(name))
 	//	return m_oScopes.back().symbols.at(name).get();
@@ -210,14 +221,7 @@ Symbol* Resolver::ResolveLocal(const bloop::BloopString& name) {
 		return nullptr;
 
 	auto& func = m_oFunctions.back().m_pCurrentFunction;
-	auto range = std::vector<Scope>(m_oScopes.begin() + static_cast<std::ptrdiff_t>(func->m_iScopeDepth), m_oScopes.end());
-
-	if (const auto itr = std::ranges::find_if(range.rbegin(), range.rend(), [&name](Scope& s) {
-		return s.symbols.contains(name); }); itr != range.rend()) {
-		return itr->symbols.at(name).get();
-	}
-
-	return nullptr;
+	return FindInScopes(m_oScopes.begin() + static_cast<std::ptrdiff_t>(func->m_iScopeDepth), m_oScopes.end(), name);
 }
 Symbol* Resolver::ResolveGlobal(const bloop::BloopString& name) {
 
@@ -233,14 +237,7 @@ Symbol* Resolver::ResolveGlobal(const bloop::BloopString& name) {
 	}
 
 	auto& func = m_oFunctions.front().m_pCurrentFunction;
-	auto range = std::vector<Scope>(m_oScopes.begin(), m_oScopes.begin() + static_cast<std::ptrdiff_t>(func->m_iScopeDepth));
-
-	if (const auto itr = std::ranges::find_if(range.rbegin(), range.rend(), [&name](Scope& s) {
-		return s.symbols.contains(name); }); itr != range.rend()) {
-		return itr->symbols.at(name).get();
-	}
-
-	return nullptr;
+	return FindInScopes(m_oScopes.begin(), m_oScopes.begin() + static_cast<std::ptrdiff_t>(func->m_iScopeDepth), name);
 }
 Symbol* Resolver::ResolveOuter(const bloop::BloopString& name)
 {

@@ -111,6 +111,10 @@ bool CParserExpression::ParseElement(std::optional<PairMatcher>& eoe, CExpressio
 		if (EndOfExpression(eoe) && !m_oSubExpressions.empty())
 			throw exception::ParserError(BLOOPTEXT("expected an operand, but found ") + GetIteratorSafe()->Source(), GetIteratorSafe()->GetCodePosition());
 
+		// e.g. "return 1 +" at the end of the source: there is no operand left to parse
+		if (IsEndOfBuffer())
+			throw exception::ParserError(BLOOPTEXT("unexpected end of buffer, expected an operand"), GetIteratorSafe()->GetCodePosition());
+
 		auto subExpr = std::make_unique<CParserSubExpression>(m_oCtx);
 		status = subExpr->Parse(eoe, actualExpression, evalType);
 		m_oSubExpressions.emplace_back(std::move(subExpr));

@@ -32,6 +32,7 @@ namespace bloop::parser {
 		[[nodiscard]] bool EndOfExpression(const std::optional<PairMatcher>& eoe) const noexcept;
 
 		const CParserContext& m_oCtx;
+		CNestingGuard m_oNesting; // the operands of a chain stay alive together, so a chain counts as deep as it is long
 		std::unique_ptr<CParserOperand> m_oLhsOperand;
 		std::unique_ptr<COperator> m_oOperator;
 		bool m_bSequenceFollows{}; // ended at a comma operator

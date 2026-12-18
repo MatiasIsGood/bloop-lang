@@ -11,7 +11,7 @@
 using namespace bloop::parser;
 
 CParserOperand::CParserOperand(const CParserContext& ctx) 
-	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx) {
+	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx), m_oNesting(ctx.m_uDepth) {
 	assert(!IsEndOfBuffer());
 }
 CParserOperand::~CParserOperand() = default;
@@ -25,6 +25,7 @@ bloop::EStatus CParserOperand::Parse([[maybe_unused]]std::optional<PairMatcher>&
 	if (prefix.Parse() != bloop::EStatus::success)
 		return bloop::EStatus::failure;
 	m_oPrefixes = prefix.GetPrefixes();
+	m_oNesting.Add(m_oPrefixes.size(), *this);
 
 	const auto token = GetIteratorSafe();
 
@@ -56,6 +57,7 @@ bloop::EStatus CParserOperand::Parse([[maybe_unused]]std::optional<PairMatcher>&
 		return bloop::EStatus::failure;
 
 	m_oPostfixes = postfix.GetPostfixes();
+	m_oNesting.Add(m_oPostfixes.size(), *this);
 
 	return bloop::EStatus::success;
 }

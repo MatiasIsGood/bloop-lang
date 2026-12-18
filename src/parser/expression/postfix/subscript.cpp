@@ -9,10 +9,12 @@ std::unique_ptr<IPostfix> CParserPostfix::ParseSubscript() {
 
 	Advance(1); //skip [
 
-	if (!IsEndOfBuffer() && GetIteratorSafe()->IsOperator(EPunctuation::p_bracket_close)) {
-		Advance(1); // skip ]
-		return std::make_unique<CPostfixSubscript>();
-	}
+	if (IsEndOfBuffer())
+		throw exception::ParserError(BLOOPTEXT("unexpected end of buffer"), GetIteratorSafe()->GetCodePosition());
+
+	// "x[]" has no index, and nothing downstream can handle a missing one
+	if (GetIteratorSafe()->IsOperator(EPunctuation::p_bracket_close))
+		throw exception::ParserError(BLOOPTEXT("expected an index expression"), GetIteratorSafe()->GetCodePosition());
 
 	CParserExpression expr(m_oCtx);
 

@@ -1,10 +1,13 @@
 #include "std/lib/string/stdstring.hpp"
 #include "std/lib/common.hpp"
 #include "vm/heap/heap.hpp"
+#include "utils/hash.hpp"
+#include "utils/fmt.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstring>
 #include <limits>
 #include <locale>
 #include <sstream>
@@ -76,37 +79,58 @@ namespace {
 	// splits at every `separator`. An empty separator splits into single characters
 	Value Split(VM& vm, StringArg s, StringArg separator) {
 
-		// copy the pieces first: the allocations below can move the arguments
-		std::vector<bloop::BloopString> pieces;
-		const auto str = s.View();
-		const auto sep = separator.View();
+		// two passes over the string, without copying it to the host: the first counts the pieces, the second
+		// allocates them. (copying every piece to host memory first let a script use many times its heap limit:
+		// splitting a 20 MB string into characters peaked at over 1 GB with a 32 MB limit)
+		const auto NextPiece = [](bloop::BloopStringView str, bloop::BloopStringView sep, std::size_t begin) {
+			if (sep.empty())
+				return std::size_t{ 1 };
+			const auto pos = str.find(sep, begin);
+			return (pos == bloop::BloopStringView::npos ? str.size() : pos) - begin;
+		};
 
-		if (sep.empty()) {
-			if (static_cast<bloop::BloopInt>(str.size()) > MAX_ARRAY_LENGTH)
-				Fail(BLOOPTEXT("std.string.split: too many pieces"));
-			for (const auto c : str)
-				pieces.emplace_back(1u, c);
-		} else {
-			std::size_t begin = 0;
-			for (auto pos = str.find(sep); pos != bloop::BloopStringView::npos; pos = str.find(sep, begin)) {
-				if (static_cast<bloop::BloopInt>(pieces.size()) >= MAX_ARRAY_LENGTH)
-					Fail(BLOOPTEXT("std.string.split: too many pieces"));
-				pieces.emplace_back(str.substr(begin, pos - begin));
-				begin = pos + sep.size();
+		std::size_t count = 0;
+		{
+			const auto str = s.View();
+			const auto sep = separator.View();
+
+			if (sep.empty()) {
+				count = str.size();
+			} else {
+				count = 1;
+				// (stops once past the limit, which fails below)
+				for (auto pos = str.find(sep); pos != bloop::BloopStringView::npos; pos = str.find(sep, pos + sep.size())) {
+					if (static_cast<bloop::BloopInt>(++count) > MAX_ARRAY_LENGTH)
+						break;
+				}
 			}
-			if (static_cast<bloop::BloopInt>(pieces.size()) >= MAX_ARRAY_LENGTH)
-				Fail(BLOOPTEXT("std.string.split: too many pieces"));
-			pieces.emplace_back(str.substr(begin));
 		}
+		if (static_cast<bloop::BloopInt>(count) > MAX_ARRAY_LENGTH)
+			Fail(BLOOPTEXT("std.string.split: too many pieces"));
+
+		// every piece takes at least an array slot and a string object: fail before doing any of the work
+		// if the result can't fit in the heap
+		constexpr auto minPieceBytes = sizeof(Value) + sizeof(bloop::vm::Object);
+		if (const auto limit = vm.GetLimits().m_uHeapBytes; limit && count > limit / minPieceBytes)
+			Fail(bloop::fmt::format(BLOOPTEXT("std.string.split: the {} pieces don't fit in the script's memory limit"), count));
 
 		auto& heap = vm.GetHeap();
 		RootScope scope(vm.GetGC());
-		const auto result = scope.Keep(heap.AllocArray(pieces.size()));
+		const auto result = scope.Keep(heap.AllocArray(count));
 
-		for (std::size_t i = 0; i < pieces.size(); i++) {
-			auto* piece = heap.AllocString(pieces[i].data(), pieces[i].size());
+		std::size_t begin = 0;
+		for (std::size_t i = 0; i < count; i++) {
+			const auto len = NextPiece(s.View(), separator.View(), begin);
+
+			// allocate first, then read the source again: the allocation can move it
+			auto* piece = heap.AllocString(len);
+			const auto str = s.View();
+			std::memcpy(piece->string.data, str.data() + begin, len);
+			piece->string.hash = bloop::hash::FNV1a(piece->string.data, len);
+
 			result->array.values[i] = Value{ piece };
 			vm.GetGC().WriteBarrier(result.Obj(), piece);
+			begin += len + separator.View().size();
 		}
 		return result.Get();
 	}

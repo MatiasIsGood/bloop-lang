@@ -27,6 +27,13 @@ TEST_CASE("std.string.split") {
     Expect("return std.string.split(\"abc\", \"\");", "[ a, b, c ]");
     Expect("return std.string.split(\"abc\", \";\");", "[ abc ]");
     Expect("return std.length(std.string.split(\"\", \",\"));", "1"); // like js: [""]
+    Expect("return std.length(std.string.split(\"\", \"\"));", "0");
+    Expect("return std.string.split(\",a,\", \",\");", "[ , a,  ]");
+    // enough pieces that the allocations collect (and move) the source string while it's being split
+    Expect("let s = std.string.clone(\"ab,\", 20000); const p = std.string.split(s, \",\"); "
+           "return [std.length(p), p[0], p[19999], std.length(p[20000])];", "[ 20001, ab, ab, 0 ]");
+    Expect("let s = std.string.clone(\"xyz\", 20000); const p = std.string.split(s, \"\"); "
+           "return [std.length(p), p[0], p[1], p[59999]];", "[ 60000, x, y, z ]");
 }
 TEST_CASE("std.string.replace and clone") {
     Expect("return std.string.replace(\"a-b-c\", \"-\", \"+\");", "a+b+c");

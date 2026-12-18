@@ -24,6 +24,15 @@
 
 using namespace bloop::parser;
 
+void CNestingGuard::Add(std::size_t amount, const CParser& at) {
+	if (amount > MAX_NESTING_DEPTH - m_rDepth)
+		throw exception::ParserError(bloop::fmt::format(BLOOPTEXT("the code is nested too deeply (the limit is {} levels)"), MAX_NESTING_DEPTH),
+			at.GetIteratorSafe()->GetCodePosition());
+
+	m_rDepth += amount;
+	m_uAdded += amount;
+}
+
 CLexParser::CLexParser(const bloop::lexer::CLexer& lexer, metadata::Metadata& metadata) 
 	: m_refMetadata(metadata) {
 	for (auto& t : lexer.GetTokens())

@@ -22,6 +22,7 @@ namespace bloop::parser {
 		ParserIterator& m_iterEnd;
 		mutable bloop::ast::BlockStatement* m_pCurrentBlock;
 		metadata::Metadata& m_refMetadata;
+		mutable std::size_t m_uDepth{}; // see CNestingGuard
 
 		auto& GetIterator() const noexcept { return *m_iterPos; }
 	};
