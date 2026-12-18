@@ -7,6 +7,7 @@
 #include <variant>
 #include <type_traits>
 #include <string>
+#include <unordered_map>
 
 namespace bloop::ast {
 	struct AbstractSyntaxTree;
@@ -137,6 +138,8 @@ namespace bloop::bytecode
 		[[nodiscard]] std::vector<bc::InstrDebugRef> GetCodePositions();
 
 		std::vector<bloop::ConstantData> m_oConstants;
+		// a constant's index in m_oConstants by its type and text (see AddConstant)
+		std::unordered_map<bloop::BloopString, bloop::BloopIndex> m_oConstantIndices;
 		std::vector<CSingularByteCode> m_oByteCode;
 		bloop::BloopOffset m_uOffset{}; // the size of the bytecode so far
 		bloop::BloopBool m_bIsLambda{};

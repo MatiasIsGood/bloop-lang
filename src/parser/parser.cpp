@@ -19,10 +19,24 @@
 
 #include "utils/defs.hpp"
 #include "utils/fmt.hpp"
+#include "utils/stack.hpp"
 
 #include <memory>
 
 using namespace bloop::parser;
+
+void CNestingGuard::Add(std::size_t amount, const CParser& at) {
+	if (amount > MAX_NESTING_DEPTH - m_rDepth)
+		throw exception::ParserError(bloop::fmt::format(BLOOPTEXT("the code is nested too deeply (the limit is {} levels)"), MAX_NESTING_DEPTH),
+			at.GetIteratorSafe()->GetCodePosition());
+
+	if (m_uStackBase && bloop::NativeStackUsedSince(m_uStackBase) > MAX_PARSER_STACK_BYTES)
+		throw exception::ParserError(BLOOPTEXT("the code is nested too deeply (it would use too much of the native stack)"),
+			at.GetIteratorSafe()->GetCodePosition());
+
+	m_rDepth += amount;
+	m_uAdded += amount;
+}
 
 CLexParser::CLexParser(const bloop::lexer::CLexer& lexer, metadata::Metadata& metadata) 
 	: m_refMetadata(metadata) {
@@ -53,7 +67,8 @@ std::unique_ptr<bloop::ast::Program> CLexParserInternal::Parse(metadata::Metadat
 		.m_iterPos = m_iterPos,
 		.m_iterEnd = m_iterEnd,
 		.m_pCurrentBlock = program.get(),
-		.m_refMetadata = metadata
+		.m_refMetadata = metadata,
+		.m_uStackBase = bloop::NativeStackAddress()
 	};
 
 	// imports have to come before everything else, so it's obvious what a file depends on

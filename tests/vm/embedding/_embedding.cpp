@@ -299,6 +299,22 @@ TEST_CASE("embedding | instruction budget") {
 	REQUIRE(looping.Run().m_eStatus == Result::Status::runtime_error);
 }
 
+TEST_CASE("embedding | std.string.split stays within the heap limit") {
+	ScriptOptions options;
+	options.m_oLimits.m_uHeapBytes = 8u * bloop::MB;
+	auto script = Start(R"(
+		export fn chars(n) { return std.length(std.string.split(std.string.clone("a", n), "")); }
+	)", options);
+
+	// a string that fits, but millions of one character pieces don't: this fails before building
+	// anything, instead of first copying every piece to host memory
+	const auto result = script.Call("chars", { 4000000 });
+	REQUIRE(result.m_eStatus == Result::Status::runtime_error);
+	REQUIRE(result.m_sError.find("don't fit in the script's memory limit") != std::string::npos);
+
+	REQUIRE(script.Call("chars", { 1000 }).m_oValue == HostValue(1000));
+}
+
 TEST_CASE("embedding | heap limit") {
 #ifdef BLOOP_GC_STRESS
 	SKIP("fills megabytes of memory: far too slow with a collection after every allocation");
@@ -507,6 +523,38 @@ TEST_CASE("embedding | events: handlers that change the handlers") {
 	REQUIRE(script.Emit("e").m_oValue == HostValue(1));
 	REQUIRE(script.Emit("e").m_oValue == HostValue(1));
 	REQUIRE(script.Get("calls").m_oValue == HostValue(HostValue::Array{ "first", "added" }));
+}
+
+TEST_CASE("embedding | events: a script's handlers are limited") {
+	auto script = Start(R"(
+		export let calls = 0;
+		export let kept = [];
+		export fn add(n) {
+			for (let i = 0; i < n; i++) {
+				const h = () => { calls++; };
+				std.array.push(kept, h);
+				game.on("e", h);
+			}
+			return std.length(kept);
+		}
+		export fn remove_first() { return game.off("e", kept[0]); }
+	)", EventOptions());
+
+	// up to the limit (spread over events or not): fine, and an Emit calls them all
+	REQUIRE(script.Call("add", { 10000 }).m_oValue == HostValue(10000));
+	const auto emitted = script.Emit("e");
+	INFO(emitted.m_sError);
+	REQUIRE(emitted.m_oValue == HostValue(10000));
+	REQUIRE(script.Get("calls").m_oValue == HostValue(10000));
+
+	// one more is an error
+	const auto over = script.Call("add", { 1 });
+	REQUIRE(over.m_eStatus == Result::Status::runtime_error);
+	REQUIRE(over.m_sError.find("can't have more than 10000 event handlers") != std::string::npos);
+
+	// removing one makes room again
+	REQUIRE(script.Call("remove_first").m_oValue == HostValue(true));
+	REQUIRE(script.Call("add", { 1 }).Ok());
 }
 
 TEST_CASE("embedding | events: a failing handler doesn't stop the others") {

@@ -59,6 +59,7 @@ namespace bloop::parser {
 		[[nodiscard]] std::unique_ptr<BinaryExpression> UnaryToAST(std::vector<std::unique_ptr<IPostfix>>& src) const noexcept;
 
 		const CParserContext& m_oCtx;
+		CNestingGuard m_oNesting;
 		std::unique_ptr<IOperand> m_pOperand;
 		std::vector<std::unique_ptr<IPostfix>> m_oPostfixes;
 		std::vector<std::unique_ptr<IPrefix>> m_oPrefixes;

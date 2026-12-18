@@ -27,6 +27,23 @@ TEST_CASE("std.string.split") {
     Expect("return std.string.split(\"abc\", \"\");", "[ a, b, c ]");
     Expect("return std.string.split(\"abc\", \";\");", "[ abc ]");
     Expect("return std.length(std.string.split(\"\", \",\"));", "1"); // like js: [""]
+    Expect("return std.length(std.string.split(\"\", \"\"));", "0");
+    Expect("return std.string.split(\",a,\", \",\");", "[ , a,  ]");
+}
+TEST_CASE("std.string.split with enough pieces that collections move the source") {
+#ifdef BLOOP_GC_STRESS
+    // every allocation collects already: a few hundred pieces are plenty (and thousands would take minutes)
+    constexpr int n = 300;
+#else
+    constexpr int n = 20000; // enough to fill the nursery while splitting
+#endif
+    const auto count = std::to_string(n);
+    Expect("let s = std.string.clone(\"ab,\", " + count + "); const p = std.string.split(s, \",\"); "
+           "return [std.length(p), p[0], p[" + std::to_string(n - 1) + "], std.length(p[" + count + "])];",
+           "[ " + std::to_string(n + 1) + ", ab, ab, 0 ]");
+    Expect("let s = std.string.clone(\"xyz\", " + count + "); const p = std.string.split(s, \"\"); "
+           "return [std.length(p), p[0], p[1], p[" + std::to_string(3 * n - 1) + "]];",
+           "[ " + std::to_string(3 * n) + ", x, y, z ]");
 }
 TEST_CASE("std.string.replace and clone") {
     Expect("return std.string.replace(\"a-b-c\", \"-\", \"+\");", "a+b+c");

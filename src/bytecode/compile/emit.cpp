@@ -18,13 +18,13 @@ using namespace bloop::bytecode;
 
 bloop::BloopIndex CByteCodeBuilder::AddConstant(bloop::ConstantData c) {
 
-	if (const auto ptr = std::ranges::find_if(m_oConstants,
-		[&c](const bloop::ConstantData& p) {
-			return std::get<1>(p) == std::get<1>(c) && std::get<0>(p) == std::get<0>(c);
-		}); ptr != m_oConstants.end()) {
+	// the same constant is stored once. Looked up by hash: a linear search made compiling quadratic in the
+	// number of distinct constants. (The type comes first in the key, so keys can't collide whatever the text is)
+	auto key = bloop::BloopString(1u, static_cast<bloop::BloopChar>(std::get<1>(c)));
+	key += std::get<0>(c);
 
-		return static_cast<bloop::BloopIndex>(std::distance(m_oConstants.begin(), ptr));
-	}
+	if (const auto itr = m_oConstantIndices.find(key); itr != m_oConstantIndices.end())
+		return itr->second;
 
 	const auto idx = m_oConstants.size();
 
@@ -32,6 +32,7 @@ bloop::BloopIndex CByteCodeBuilder::AddConstant(bloop::ConstantData c) {
 		throw exception::ByteCodeError(bloop::fmt::format(BLOOPTEXT("more than {} constants in a chunk"), bloop::INVALID_SLOT));
 
 	m_oConstants.emplace_back(c);
+	m_oConstantIndices.emplace(std::move(key), static_cast<bloop::BloopIndex>(idx));
 	return static_cast<bloop::BloopIndex>(idx);
 }
 void CByteCodeBuilder::Add(Instruction ins, CodePosition pos) {

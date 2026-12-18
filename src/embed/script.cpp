@@ -262,8 +262,19 @@ namespace {
 			bloop::vm::Persistent m_oFunction;
 		};
 
+		// each event's handlers in the order they were added, so with increasing ids (Emit searches them by id)
 		std::unordered_map<std::string, std::vector<Handler>> m_oEvents;
 		bloop::BloopUInt m_uNextId{};
+		std::size_t m_uHandlerCount{}; // of all the events
+
+		// how many handlers a script can have at once. Each one is kept in host memory, and adding one checks
+		// the event's others, so without a limit a script could make every events.on (and every Emit) slower
+		static constexpr std::size_t MAX_HANDLERS = 10000u;
+
+		void Clear() noexcept {
+			m_oEvents.clear();
+			m_uHandlerCount = 0u;
+		}
 
 		[[nodiscard]] static EventRegistry& From(bloop::vm::VM& vm) {
 			auto* registry = static_cast<EventRegistry*>(vm.GetEmbedding());
@@ -280,11 +291,16 @@ namespace {
 			return; // already there
 
 		auto& registry = EventRegistry::From(vm);
+		if (registry.m_uHandlerCount >= EventRegistry::MAX_HANDLERS)
+			bloop::standard::lib::Fail(bloop::fmt::format(BLOOPTEXT("events.on: a script can't have more than {} event handlers"), EventRegistry::MAX_HANDLERS));
+
 		handlers.push_back({ registry.m_uNextId++, vm.GetGC().MakePersistent(handler.Get()) });
+		registry.m_uHandlerCount++;
 	}
 
 	bloop::BloopBool Off(bloop::vm::VM& vm, bloop::standard::StringArg event, bloop::standard::CallableArg handler) {
-		auto& events = EventRegistry::From(vm).m_oEvents;
+		auto& registry = EventRegistry::From(vm);
+		auto& events = registry.m_oEvents;
 		const auto itr = events.find(event.Str());
 		if (itr == events.end())
 			return false;
@@ -295,6 +311,7 @@ namespace {
 			return false;
 
 		handlers.erase(handlerItr);
+		registry.m_uHandlerCount--;
 		if (handlers.empty())
 			events.erase(itr);
 		return true;
@@ -365,7 +382,7 @@ struct Script::Impl {
 	[[nodiscard]] Result Load(const std::function<std::unique_ptr<bloop::ast::Program>(bloop::metadata::Metadata&, const bloop::module::CompileOptions&)>& compile,
 		const std::filesystem::path& defaultImportRoot) {
 
-		m_oEvents.m_oEvents.clear();
+		m_oEvents.Clear();
 		m_pVM.reset();
 		m_pProgram.reset();
 		m_pMetadata = std::make_unique<bloop::metadata::Metadata>();
@@ -593,8 +610,9 @@ Result Script::Emit(std::string_view event, std::span<const HostValue> args) {
 		if (itr == events.end())
 			break;
 
-		const auto handler = std::ranges::find_if(itr->second, [id](const auto& h) { return h.m_uId == id; });
-		if (handler == itr->second.end())
+		// (sorted by id: a linear search for every handler made an Emit quadratic in their number)
+		const auto handler = std::ranges::lower_bound(itr->second, id, {}, &EventRegistry::Handler::m_uId);
+		if (handler == itr->second.end() || handler->m_uId != id)
 			continue; // removed by an earlier handler
 
 		std::vector<Value> values;

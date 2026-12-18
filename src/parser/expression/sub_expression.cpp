@@ -11,9 +11,10 @@
 using namespace bloop::parser;
 
 CParserSubExpression::CParserSubExpression(const CParserContext& ctx) 
-	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx) {
+	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx), m_oNesting(ctx.m_uDepth, ctx.m_uStackBase) {
 
 	assert(!IsEndOfBuffer());
+	m_oNesting.Add(1, *this);
 }
 CParserSubExpression::~CParserSubExpression() = default;
 

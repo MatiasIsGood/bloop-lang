@@ -2,6 +2,7 @@
 #include "vm/exception.hpp"
 #include "vm/heap/dvalue.hpp"
 #include "utils/fmt.hpp"
+#include "utils/arithmetic.hpp"
 
 #include <cassert>
 #include <array>
@@ -39,7 +40,7 @@ void Value::Promote(Value::Type target)
     case VT::t_uint:
         u = (type == VT::t_bool) ? (b ? 1u : 0u)
             : (type == VT::t_int) ? static_cast<bloop::BloopUInt>(i)
-            : (type == VT::t_double) ? static_cast<bloop::BloopUInt>(d)
+            : (type == VT::t_double) ? bloop::arithmetic::DoubleToUInt(d)
             : 0u;
         type = VT::t_uint;
         break;
@@ -47,7 +48,7 @@ void Value::Promote(Value::Type target)
     case VT::t_int:
         i = (type == VT::t_bool) ? (b ? 1 : 0)
             : (type == VT::t_uint) ? static_cast<bloop::BloopInt>(u)
-            : (type == VT::t_double) ? static_cast<bloop::BloopInt>(d)
+            : (type == VT::t_double) ? bloop::arithmetic::DoubleToInt(d)
             : 0;
         type = VT::t_int;
         break;
@@ -97,7 +98,7 @@ Value Value::operator+(Value v) {
     case VT::t_uint:
         return u + v.u;
     case VT::t_int:
-        return i + v.i;
+        return bloop::arithmetic::WrapAdd(i, v.i);
     case VT::t_double:
         return d + v.d;
     default:
@@ -115,7 +116,7 @@ Value Value::operator-(Value v) {
     case VT::t_uint:
         return u - v.u;
     case VT::t_int:
-        return i - v.i;
+        return bloop::arithmetic::WrapSub(i, v.i);
     case VT::t_double:
         return d - v.d;
     default:
@@ -133,7 +134,7 @@ Value Value::operator*(Value v) {
     case VT::t_uint:
         return u * v.u;
     case VT::t_int:
-        return i * v.i;
+        return bloop::arithmetic::WrapMul(i, v.i);
     case VT::t_double:
         return d * v.d;
     default:
@@ -386,7 +387,7 @@ Value Value::operator-() {
 
     switch (type) {
     case VT::t_int:
-        return -i;
+        return bloop::arithmetic::WrapNeg(i);
     case VT::t_double:
         return -d;
     default:
@@ -414,7 +415,7 @@ Value Value::operator++() {
     case VT::t_uint:
         return ++u;
     case VT::t_int:
-        return ++i;
+        return i = bloop::arithmetic::WrapAdd(i, 1);
     case VT::t_double:
         return ++d;
     default:
@@ -432,7 +433,7 @@ Value Value::operator--() {
     case VT::t_uint:
         return --u;
     case VT::t_int:
-        return --i;
+        return i = bloop::arithmetic::WrapSub(i, 1);
     case VT::t_double:
         return --d;
     default:

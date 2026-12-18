@@ -2,11 +2,13 @@
 #include "vm/exception.hpp"
 #include "vm/heap/dvalue.hpp"
 #include "utils/fmt.hpp"
+#include "utils/arithmetic.hpp"
 
 
 #include <unordered_map>
 #include <cassert>
 #include <cstring>
+#include <cmath>
 #include <cstdint>
 
 using namespace bloop::vm;
@@ -126,7 +128,9 @@ bloop::BloopInt Value::ToInt() const {
 	case VT::t_uint:
 		return static_cast<bloop::BloopInt>(u);
 	case VT::t_double:
-		return static_cast<bloop::BloopInt>(d);
+		if (std::isnan(d)) // it has no integer to stand for, so a[0.0 / 0.0] can't quietly read a[0]
+			throw exception::VMError(BLOOPTEXT("NaN can't be converted to an integer"));
+		return bloop::arithmetic::DoubleToInt(d);
 	default:
 		break;
 	}
