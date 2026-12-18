@@ -12,6 +12,7 @@
 #include "vm/heap/heap.hpp"
 #include "std/environment.hpp"
 #include "utils/random.hpp"
+#include "utils/stack.hpp"
 
 #include <optional>
 #include <exception>
@@ -31,14 +32,7 @@ namespace bloop::vm {
 	struct CoroutineState;
 	class TaskList;
 
-	// where the C++ stack is right now (the frame, not a local: sanitizers can move locals off the stack)
-	[[nodiscard]] inline std::uintptr_t NativeStackAddress() noexcept {
-#if defined(_MSC_VER)
-		return reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
-#else
-		return reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
-#endif
-	}
+	using bloop::NativeStackAddress;
 
 	// limits for scripts that the host doesn't trust (0: no limit)
 	struct Limits {

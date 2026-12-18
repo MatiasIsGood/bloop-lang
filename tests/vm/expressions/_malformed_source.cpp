@@ -62,19 +62,23 @@ TEST_CASE("deeply nested code is a compile error, not a native stack overflow") 
 }
 
 TEST_CASE("nesting below the limit still works") {
-	constexpr std::size_t depth = 200;
+	// far deeper than real code nests, but low enough for the parser's stack budget in every build
+	// (its frames are several times bigger in some, see MAX_PARSER_STACK_BYTES)
+	constexpr std::size_t depth = 40;
 
 	auto ret = bloop::test::TEST_ExecuteBuffer("return " + Repeat("(", depth) + "1" + Repeat(")", depth) + ";");
 	REQUIRE(ret.has_value());
 	REQUIRE(ret->i == 1);
 
-	ret = bloop::test::TEST_ExecuteBuffer("return " + Join("1", " + ", depth) + ";");
-	REQUIRE(ret.has_value());
-	REQUIRE(ret->i == static_cast<bloop::BloopInt>(depth));
-
 	ret = bloop::test::TEST_ExecuteBuffer("let x = 0; " + Repeat("{ x = x + 1; ", depth) + Repeat("}", depth) + " return x;");
 	REQUIRE(ret.has_value());
 	REQUIRE(ret->i == static_cast<bloop::BloopInt>(depth));
+
+	// an operator chain doesn't recurse in the parser: it can be long
+	constexpr std::size_t chain = 200;
+	ret = bloop::test::TEST_ExecuteBuffer("return " + Join("1", " + ", chain) + ";");
+	REQUIRE(ret.has_value());
+	REQUIRE(ret->i == static_cast<bloop::BloopInt>(chain));
 
 	// an else if chain doesn't nest in the parser, so it has no such limit
 	ret = bloop::test::TEST_ExecuteBuffer("let x = 1; " + Repeat("if (x == 0) { x = 2; } else ", 5000) + "{ x = 3; } return x;");

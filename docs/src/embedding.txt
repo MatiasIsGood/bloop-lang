@@ -28,8 +28,9 @@ script.RunTasks();                                  // std.task: whenever the pr
   root directory it can't leave), std.process, std.time.sleep, and gives std.console.log and std.time.now their output
   and clock.
 - **Limits**: instructions per call, heap size, how deep native code may recurse. A script that breaks one gets a
-  runtime error; the program goes on. Code nested more than 256 levels deep (brackets, operator chains, blocks) is a
-  compile error, so compiling an untrusted script can't overflow the stack: it needs at most about 512 KB of it.
+  runtime error; the program goes on. Code nested more than 256 levels deep (brackets, operator chains, blocks), or so
+  deep that parsing it would use more than 256 KB of the native stack, is a compile error, so compiling an untrusted
+  script can't overflow a 1 MB stack.
   A script can have at most 10,000 event handlers at once.
 - **Its own functions**: `bloop::standard::Bind<&Function>()` turns an ordinary C++ function into one the script can
   call, with its parameters checked; a module is an object of them.

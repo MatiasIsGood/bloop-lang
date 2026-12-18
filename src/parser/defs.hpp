@@ -4,6 +4,7 @@
 #include <memory>
 #include <cstddef>
 #include <iterator>
+#include <cstdint>
 
 namespace bloop {
 	class CPunctuationToken;
@@ -48,14 +49,20 @@ namespace bloop::parser {
 
 	// how deeply code may nest: brackets, calls, prefix/postfix and binary operator chains, blocks.
 	// every stage after the parser (resolver, bytecode emitter, the tree's destructors) recurses over
-	// the syntax tree, so without a cap a script like "((((...1))))" overflows the native stack.
-	// at this limit the worst cases (nested parentheses, lambdas, literals) compile on a 512 KB thread stack
+	// the syntax tree, so without a cap a script like "((((...1))))" overflows the native stack
 	inline constexpr std::size_t MAX_NESTING_DEPTH = 256;
+
+	// how much of the native stack the parser may use. The parser's frames are much bigger in some builds than in
+	// others (over 4 KB a level in MSVC's x64 builds, about 1 KB in clang's optimized ones), so the level count alone
+	// can't keep it safe everywhere: past this, the code is nested too deeply too. With what the later stages need,
+	// compiling fits in a 1 MB thread stack (windows' default)
+	inline constexpr std::uintptr_t MAX_PARSER_STACK_BYTES = 256u * 1024u;
 
 	// counts nesting into CParserContext::m_uDepth for as long as it lives
 	class CNestingGuard {
 	public:
-		explicit CNestingGuard(std::size_t& depth) noexcept : m_rDepth(depth) {}
+		// stackBase: the native stack where parsing started (0: not checked)
+		CNestingGuard(std::size_t& depth, std::uintptr_t stackBase) noexcept : m_rDepth(depth), m_uStackBase(stackBase) {}
 		~CNestingGuard() { m_rDepth -= m_uAdded; }
 		CNestingGuard(const CNestingGuard&) = delete;
 		CNestingGuard& operator=(const CNestingGuard&) = delete;
@@ -65,6 +72,7 @@ namespace bloop::parser {
 
 	private:
 		std::size_t& m_rDepth;
+		std::uintptr_t m_uStackBase{};
 		std::size_t m_uAdded{};
 	};
 

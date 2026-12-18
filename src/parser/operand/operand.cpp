@@ -11,7 +11,7 @@
 using namespace bloop::parser;
 
 CParserOperand::CParserOperand(const CParserContext& ctx) 
-	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx), m_oNesting(ctx.m_uDepth) {
+	: CParserSingle(ctx.m_iterPos, ctx.m_iterEnd), m_oCtx(ctx), m_oNesting(ctx.m_uDepth, ctx.m_uStackBase) {
 	assert(!IsEndOfBuffer());
 }
 CParserOperand::~CParserOperand() = default;
